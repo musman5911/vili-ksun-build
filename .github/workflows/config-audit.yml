@@ -1,0 +1,222 @@
+
+name: Vili Stock Configuration Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit HyperOS Stock Configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install configuration tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex build-essential python3 libssl-dev libelf-dev
+
+      - name: Check stock configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -s config/stock.config
+          mkdir -p audit-report
+
+          echo "===== STOCK CONFIGURATION ====="
+          wc -l -c config/stock.config
+
+          echo
+          echo "===== ORIGINAL STOCK FLAGS ====="
+          grep -E '^(CONFIG_(MODULES|KPROBES|KRETPROBES|KPROBE_EVENTS|EXT4_FS|KALLSYMS|KALLSYMS_ALL)=|# CONFIG_(MODULES|KPROBES|KRETPROBES|KPROBE_EVENTS|EXT4_FS) is not set)' config/stock.config || true
+
+      - name: Clone pinned Vili kernel source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_COMMIT="c6458f8000130f5a09477f4dce27f8c2bbb8d860"
+
+          git init kernel
+          git -C kernel remote add origin \
+            https://github.com/diphons/kernel_xiaomi_sm8350.git
+
+          git -C kernel fetch --depth=1 origin "$SOURCE_COMMIT"
+          git -C kernel checkout --detach FETCH_HEAD
+
+          ACTUAL_COMMIT="$(git -C kernel rev-parse HEAD)"
+
+          echo "===== SOURCE REVISION ====="
+          echo "$ACTUAL_COMMIT"
+
+          test "$ACTUAL_COMMIT" = "$SOURCE_COMMIT"
+
+          echo
+          echo "===== KERNEL VERSION ====="
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile
+
+          echo
+          echo "===== SOURCE BRANCH HISTORY ====="
+          git -C kernel log -1 --oneline
+
+      - name: Generate original Vili defconfig
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          OUT="$GITHUB_WORKSPACE/out-vili-defconfig"
+
+          mkdir -p "$OUT"
+
+          make -C kernel O="$OUT" ARCH=arm64 vili_defconfig \
+            2>&1 | tee audit-report/vili-defconfig.log
+
+          test -s "$OUT/.config"
+
+          cp "$OUT/.config" audit-report/vili-defconfig.config
+
+      - name: Normalize actual HyperOS stock config
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          OUT="$GITHUB_WORKSPACE/out-stock"
+
+          mkdir -p "$OUT"
+
+          cp config/stock.config "$OUT/.config"
+
+          make -C kernel O="$OUT" ARCH=arm64 olddefconfig \
+            2>&1 | tee audit-report/olddefconfig.log
+
+          test -s "$OUT/.config"
+
+          cp "$OUT/.config" audit-report/normalized-stock.config
+
+      - name: Compare configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - \
+            config/stock.config \
+            out-vili-defconfig/.config \
+            out-stock/.config \
+            audit-report/config-diff.txt \
+            <<'PY'
+          import sys
+          from pathlib import Path
+
+          stock_path, base_path, result_path, report_path = map(Path, sys.argv[1:])
+
+          def parse(path):
+              result = {}
+
+              for line in path.read_text(errors="replace").splitlines():
+                  if line.startswith("CONFIG_") and "=" in line:
+                      key, value = line.split("=", 1)
+                      result[key] = value
+
+                  elif line.startswith("# CONFIG_") and line.endswith(" is not set"):
+                      key = line[2:-11]
+                      result[key] = "n"
+
+              return result
+
+          stock = parse(stock_path)
+          base = parse(base_path)
+          normalized = parse(result_path)
+
+          required = [
+              "CONFIG_MODULES",
+              "CONFIG_KPROBES",
+              "CONFIG_EXT4_FS",
+              "CONFIG_KALLSYMS",
+          ]
+
+          optional = [
+              "CONFIG_KRETPROBES",
+              "CONFIG_KPROBE_EVENTS",
+              "CONFIG_KALLSYMS_ALL",
+              "CONFIG_HAVE_KPROBES",
+              "CONFIG_HAVE_KRETPROBES",
+              "CONFIG_HAVE_SYSCALL_TRACEPOINTS",
+          ]
+
+          common = stock.keys() & normalized.keys()
+          changed = sorted(k for k in common if stock[k] != normalized[k])
+          dropped = sorted(stock.keys() - normalized.keys())
+          added = sorted(normalized.keys() - stock.keys())
+
+          lines = [
+              "VILI STOCK CONFIGURATION AUDIT",
+              "================================",
+              "",
+              f"Stock symbols: {len(stock)}",
+              f"Original defconfig symbols: {len(base)}",
+              f"Normalized symbols: {len(normalized)}",
+              f"Preserved unchanged: {sum(stock[k] == normalized[k] for k in common)}",
+              f"Changed values: {len(changed)}",
+              f"Dropped stock symbols: {len(dropped)}",
+              f"New symbols: {len(added)}",
+              "",
+              "IMPORTANT CONFIGURATION",
+              "========================",
+          ]
+
+          for key in required + optional:
+              value = normalized.get(key, "MISSING")
+              status = "PASS" if value == "y" else "CHECK"
+              lines.append(f"{status}: {key}={value}")
+
+          lines += ["", "CHANGED SYMBOLS", "================"]
+
+          lines += [
+              f"{key}: stock={stock[key]} normalized={normalized[key]}"
+              for key in changed[:200]
+          ]
+
+          lines += ["", "DROPPED SYMBOLS", "==============="]
+          lines += dropped[:200]
+
+          lines += ["", "NEW SYMBOLS", "==========="]
+          lines += added[:200]
+
+          report = "\n".join(lines) + "\n"
+          report_path.write_text(report)
+
+          print(report)
+
+          failed = [key for key in required if normalized.get(key) != "y"]
+
+          if failed:
+              print("ERROR: Required SukiSU configuration is unavailable:")
+              print(", ".join(failed))
+              sys.exit(2)
+
+          print("Required configuration checks passed.")
+          PY
+
+      - name: Upload configuration reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: vili-config-audit-${{ github.run_number }}
+          path: |
+            audit-report/
+            out-stock/.config
+            out-vili-defconfig/.config
+          if-no-files-found: warn
+          retention-days: 14
