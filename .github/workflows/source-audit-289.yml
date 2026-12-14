@@ -1,0 +1,172 @@
+
+name: Vili Staging KernelSU and SUSFS Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Inspect staging 5.4.289
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Clone staging kernel source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone \
+            --depth=1 \
+            --single-branch \
+            --branch staging \
+            https://github.com/diphons/kernel_xiaomi_sm8350.git \
+            kernel
+
+          echo "===== SOURCE REVISION ====="
+          git -C kernel rev-parse HEAD
+          git -C kernel log -1 --oneline
+
+          echo
+          echo "===== KERNEL VERSION ====="
+
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile
+
+          VERSION=$(awk -F'= ' '
+            /^VERSION =/ {v=$2}
+            /^PATCHLEVEL =/ {p=$2}
+            /^SUBLEVEL =/ {s=$2}
+            END {print v"."p"."s}
+          ' kernel/Makefile)
+
+          echo "Detected version: $VERSION"
+
+          if [ "$VERSION" != "5.4.289" ]; then
+            echo "::warning::Expected 5.4.289, found $VERSION"
+          fi
+
+      - name: Inspect Vili configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== VILI CONFIGURATION FILES ====="
+
+          find kernel/arch/arm64/configs \
+            -iname '*vili*' -o -iname '*lahaina*'
+
+          echo
+          echo "===== VILI DEVICE TREE FILES ====="
+
+          find kernel/arch/arm64/boot/dts \
+            -iname '*vili*'
+
+      - name: Inspect existing KernelSU
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== KERNELSU DIRECTORIES ====="
+
+          find kernel/drivers kernel \
+            -maxdepth 4 \
+            -type d \
+            \( -iname '*kernelsu*' -o -iname '*ksu*' \) \
+            -print | head -100
+
+          echo
+          echo "===== KERNELSU SOURCE REFERENCES ====="
+
+          git -C kernel grep -n -i -E \
+            'config KSU|CONFIG_KSU|kernelsu' HEAD -- \
+            drivers/Kconfig \
+            drivers/Makefile \
+            drivers \
+            include \
+            2>/dev/null | head -200 || true
+
+      - name: Inspect existing SUSFS
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== SUSFS FILES ====="
+
+          find kernel/fs kernel/include \
+            -type f \
+            \( -iname '*susfs*' -o -iname '*sus*fs*' \) \
+            -print
+
+          echo
+          echo "===== SUSFS VERSION REFERENCES ====="
+
+          git -C kernel grep -n -i 'SUSFS_VERSION\|SUSFS.*1\.5\.5\|SUSFS' \
+            HEAD -- fs include/linux drivers 2>/dev/null \
+            | head -200 || true
+
+          echo
+          echo "===== SUSFS CONFIGURATION ====="
+
+          git -C kernel grep -n -i 'SUSFS' \
+            HEAD -- drivers/Kconfig drivers 2>/dev/null \
+            | head -150 || true
+
+      - name: Inspect root-related configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== STOCK ROOT CONFIGURATION ====="
+
+          grep -E \
+            '^(CONFIG_(MODULES|KPROBES|KRETPROBES|KPROBE_EVENTS|EXT4_FS|OVERLAY_FS|KALLSYMS|KALLSYMS_ALL)=|# CONFIG_(MODULES|KPROBES|KRETPROBES) is not set)' \
+            config/stock.config || true
+
+          echo
+          echo "===== SOURCE KSU AND SUSFS CONFIG REFERENCES ====="
+
+          git -C kernel grep -n -i -E \
+            'CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KPM' \
+            HEAD -- drivers fs include 2>/dev/null \
+            | head -200 || true
+
+      - name: Save source inspection report
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "VILI STAGING SOURCE AUDIT"
+            echo "========================="
+            echo
+            echo "Source: https://github.com/diphons/kernel_xiaomi_sm8350"
+            echo "Branch: staging"
+            echo
+            if [ -d kernel/.git ]; then
+              echo "Commit:"
+              git -C kernel rev-parse HEAD
+              echo
+              echo "Kernel version:"
+              grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile
+              echo
+              echo "KernelSU and SUSFS files:"
+              find kernel/drivers kernel/fs kernel/include/linux \
+                -iname '*kernelsu*' -o -iname '*susfs*' \
+                2>/dev/null || true
+            fi
+          } | tee staging-audit-report.txt
+
+      - name: Upload inspection report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: vili-staging-kernelsu-audit
+          path: staging-audit-report.txt
+          retention-days: 14
