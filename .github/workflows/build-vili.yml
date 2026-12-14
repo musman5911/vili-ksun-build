@@ -18,6 +18,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Free unused hosted-runner storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "===== STORAGE BEFORE CLEANUP ====="
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/share/powershell \
+            /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          echo
+          echo "===== STORAGE AFTER CLEANUP ====="
+          df -h /
+
       - name: Install kernel build dependencies
         shell: bash
         run: |
