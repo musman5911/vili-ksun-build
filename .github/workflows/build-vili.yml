@@ -79,6 +79,32 @@ jobs:
           echo "Kernel version: $VERSION"
           test "$VERSION" = "5.4.289"
 
+      - name: Apply minimal Boeffla zero-length buffer safety fix
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FILE="kernel/drivers/base/power/boeffla_wl_blocker.c"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("kernel/drivers/base/power/boeffla_wl_blocker.c")
+          source = path.read_text()
+          old = "char list_wl_default[LENGTH_LIST_WL_DEFAULT] = {0};"
+          new = "char list_wl_default[LENGTH_LIST_WL_DEFAULT > 0 ? LENGTH_LIST_WL_DEFAULT : 1] = {0};"
+
+          if source.count(old) != 1:
+              raise SystemExit("Expected exactly one unpatched Boeffla list declaration.")
+
+          path.write_text(source.replace(old, new, 1))
+          if new not in path.read_text():
+              raise SystemExit("Boeffla buffer safety patch verification failed.")
+          PY
+
+          git -C kernel diff --check
+          echo "Applied: zero-length Boeffla default-list storage now has a one-byte minimum."
+          git -C kernel diff -- "$FILE"
+
       - name: Download pinned AOSP Clang r416183b
         shell: bash
         run: |
@@ -265,6 +291,8 @@ jobs:
             echo "Source repository: diphons/kernel_xiaomi_sm8350"
             echo "Source branch: staging"
             echo "Source commit: $(git -C "$KERNEL" rev-parse HEAD)"
+            echo "Local source patch: Boeffla default-list buffer minimum size 1 byte (empty-list behavior preserved)"
+            echo "Patched file: drivers/base/power/boeffla_wl_blocker.c"
             echo "Compiler: $CLANG_VERSION"
             echo "SUSFS version: v1.5.5"
             if grep -qx 'CONFIG_KSU_SUSFS_SUS_SU=y' "$OUT/.config"; then
