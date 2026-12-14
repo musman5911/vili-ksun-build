@@ -1,0 +1,244 @@
+name: Build Vili KernelSU and SUSFS 1.5.5
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Vili 5.4.289 kernel and device trees
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout build configuration
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install kernel build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl device-tree-compiler flex \
+            gcc-aarch64-linux-gnu git libelf-dev libncurses-dev libssl-dev \
+            lz4 python-is-python3 python3 rsync zlib1g-dev dwarves
+          echo "===== RUNNER CAPACITY ====="
+          nproc
+          free -h
+          df -h /
+
+      - name: Clone pinned staging kernel source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_REPO="https://github.com/diphons/kernel_xiaomi_sm8350.git"
+          SOURCE_COMMIT="2f04ccb4572513730240a42843aa955a88725ef7"
+
+          git clone --depth=1 --single-branch --branch staging "$SOURCE_REPO" kernel
+
+          ACTUAL_COMMIT="$(git -C kernel rev-parse HEAD)"
+          echo "Source branch: staging"
+          echo "Expected commit: $SOURCE_COMMIT"
+          echo "Actual commit:   $ACTUAL_COMMIT"
+          git -C kernel log -1 --oneline
+
+          if [ "$ACTUAL_COMMIT" != "$SOURCE_COMMIT" ]; then
+            echo "::error::The staging branch moved. Review the new source before building."
+            exit 1
+          fi
+
+          VERSION="$(awk -F'= ' '
+            /^VERSION =/ {v=$2}
+            /^PATCHLEVEL =/ {p=$2}
+            /^SUBLEVEL =/ {s=$2}
+            END {print v"."p"."s}
+          ' kernel/Makefile)"
+          echo "Kernel version: $VERSION"
+          test "$VERSION" = "5.4.289"
+
+      - name: Download pinned AOSP Clang r416183b
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TOOLCHAIN_ROOT="$RUNNER_TEMP/clang-r416183b"
+          ARCHIVE="$RUNNER_TEMP/clang-r416183b.tar.gz"
+          TOOLCHAIN_REV="bd96dfe349c962681f0e5388af874c771ef96670"
+          TOOLCHAIN_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$TOOLCHAIN_REV/clang-r416183b.tar.gz"
+
+          mkdir -p "$TOOLCHAIN_ROOT"
+          curl --fail --location --retry 3 --retry-delay 5 \
+            "$TOOLCHAIN_URL" --output "$ARCHIVE"
+          tar -xzf "$ARCHIVE" -C "$TOOLCHAIN_ROOT"
+
+          CLANG_PATH="$(find "$TOOLCHAIN_ROOT" -path '*/bin/clang' -print -quit)"
+          if [ -z "$CLANG_PATH" ]; then
+            echo "::error::clang was not found in the downloaded AOSP toolchain."
+            exit 1
+          fi
+
+          CLANG_BIN="$(dirname "$CLANG_PATH")"
+          test -x "$CLANG_BIN/clang"
+          test -x "$CLANG_BIN/ld.lld"
+          test -x "$CLANG_BIN/llvm-ar"
+          echo "$CLANG_BIN" > "$RUNNER_TEMP/clang-bin-path.txt"
+          "$CLANG_BIN/clang" --version
+          "$CLANG_BIN/ld.lld" --version | head -1
+
+      - name: Generate and verify Vili KernelSU SUSFS configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          KERNEL="$GITHUB_WORKSPACE/kernel"
+          OUT="$RUNNER_TEMP/out-vili"
+          VILI_FRAGMENT="$KERNEL/arch/arm64/configs/vendor/xiaomi/vili.config"
+
+          CLANG_BIN="$(cat "$RUNNER_TEMP/clang-bin-path.txt")"
+          export PATH="$CLANG_BIN:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+
+          test -f "$KERNEL/arch/arm64/configs/vendor/lahaina-perf_defconfig"
+          test -f "$VILI_FRAGMENT"
+
+          mkdir -p "$OUT"
+
+          echo "===== GENERATE BASE LAHAINA CONFIG ====="
+          make -C "$KERNEL" O="$OUT" vendor/lahaina-perf_defconfig
+
+          echo
+          echo "===== MERGE VILI DEVICE CONFIG ====="
+          "$KERNEL/scripts/kconfig/merge_config.sh" \
+            -m -O "$OUT" \
+            "$OUT/.config" \
+            "$VILI_FRAGMENT"
+
+          make -C "$KERNEL" O="$OUT" olddefconfig
+
+          echo
+          echo "===== EFFECTIVE REQUIRED CONFIGURATION ====="
+          grep -E '^(CONFIG_(MACH_XIAOMI_VILI|BUILD_ARM64_KERNEL_COMPRESSION_GZIP|BUILD_ARM64_DT_OVERLAY|OVERLAY_FS|KPROBES|KPROBE_EVENTS|KSU|KSU_SUSFS|KSU_SUSFS_SUS_PATH|KSU_SUSFS_SUS_MOUNT|KSU_SUSFS_SUS_KSTAT|KSU_SUSFS_TRY_UMOUNT|KSU_SUSFS_SUS_SU)=|# CONFIG_(KSU|KSU_SUSFS|KPROBES|KPROBE_EVENTS) is not set)' "$OUT/.config" || true
+
+          required=(
+            "CONFIG_MACH_XIAOMI_VILI=y"
+            "CONFIG_BUILD_ARM64_KERNEL_COMPRESSION_GZIP=y"
+            "CONFIG_BUILD_ARM64_DT_OVERLAY=y"
+            "CONFIG_OVERLAY_FS=y"
+            "CONFIG_KPROBES=y"
+            "CONFIG_KPROBE_EVENTS=y"
+            "CONFIG_KSU=y"
+            "CONFIG_KSU_SUSFS=y"
+            "CONFIG_KSU_SUSFS_SUS_PATH=y"
+            "CONFIG_KSU_SUSFS_SUS_MOUNT=y"
+            "CONFIG_KSU_SUSFS_SUS_KSTAT=y"
+            "CONFIG_KSU_SUSFS_TRY_UMOUNT=y"
+            "CONFIG_KSU_SUSFS_SUS_SU=y"
+          )
+
+          for setting in "${required[@]}"; do
+            if ! grep -qxF "$setting" "$OUT/.config"; then
+              echo "::error::Required Vili build setting is not enabled: $setting"
+              exit 1
+            fi
+          done
+
+          grep -Fqx '#define SUSFS_VERSION "v1.5.5"' "$KERNEL/include/linux/susfs.h"
+          echo "All required Vili, KernelSU, SUSFS, KProbes and SUS-SU settings are enabled."
+
+          mkdir -p "$GITHUB_WORKSPACE/build-artifacts"
+          cp "$OUT/.config" "$GITHUB_WORKSPACE/build-artifacts/kernel.config"
+
+      - name: Build kernel image, DTB image and DTBO image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          KERNEL="$GITHUB_WORKSPACE/kernel"
+          OUT="$RUNNER_TEMP/out-vili"
+          CLANG_BIN="$(cat "$RUNNER_TEMP/clang-bin-path.txt")"
+
+          export PATH="$CLANG_BIN:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export KBUILD_BUILD_HOST=github-actions
+          export KBUILD_BUILD_USER=kernel-builder
+
+          JOBS="$(nproc)"
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+
+          echo "Build jobs: $JOBS"
+          echo "Compiler: $("$CLANG_BIN/clang" --version | head -1)"
+
+          make -j"$JOBS" -C "$KERNEL" O="$OUT" \
+            Image.gz dtb.img dtbo.img \
+            2>&1 | tee "$GITHUB_WORKSPACE/build-artifacts/kernel-build.log"
+
+          echo
+          echo "===== VERIFY VILI BUILD OUTPUTS ====="
+          test -s "$OUT/arch/arm64/boot/Image"
+          test -s "$OUT/arch/arm64/boot/Image.gz"
+          test -s "$OUT/arch/arm64/boot/dtb.img"
+          test -s "$OUT/arch/arm64/boot/dtbo.img"
+          test -s "$OUT/arch/arm64/boot/dts/vendor/qcom/lahaina.dtb"
+          test -s "$OUT/arch/arm64/boot/dts/vendor/qcom/vili-sm8350-overlay.dtbo"
+
+          echo "Kernel image, compressed image, DTB image, DTBO image, base DTB and Vili DTBO all exist."
+
+      - name: Collect build artifacts and checksums
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          KERNEL="$GITHUB_WORKSPACE/kernel"
+          OUT="$RUNNER_TEMP/out-vili"
+          DEST="$GITHUB_WORKSPACE/build-artifacts"
+
+          mkdir -p "$DEST/device-tree"
+          cp "$OUT/arch/arm64/boot/Image" "$DEST/Image"
+          cp "$OUT/arch/arm64/boot/Image.gz" "$DEST/Image.gz"
+          cp "$OUT/arch/arm64/boot/dtb.img" "$DEST/dtb.img"
+          cp "$OUT/arch/arm64/boot/dtbo.img" "$DEST/dtbo.img"
+          cp "$OUT/arch/arm64/boot/dts/vendor/qcom/lahaina.dtb" "$DEST/device-tree/lahaina.dtb"
+          cp "$OUT/arch/arm64/boot/dts/vendor/qcom/vili-sm8350-overlay.dtbo" "$DEST/device-tree/vili-sm8350-overlay.dtbo"
+          cp "$OUT/System.map" "$DEST/System.map"
+
+          {
+            echo "VILI KERNEL BUILD"
+            echo "================="
+            echo "Kernel version: 5.4.289"
+            echo "Source repository: diphons/kernel_xiaomi_sm8350"
+            echo "Source branch: staging"
+            echo "Source commit: $(git -C "$KERNEL" rev-parse HEAD)"
+            echo "Compiler: $("$RUNNER_TEMP/clang-r416183b/bin/clang" --version 2>/dev/null | head -1 || "$("$RUNNER_TEMP/clang-r416183b/bin/clang" --version 2>/dev/null || true)")"
+            echo "SUSFS version: v1.5.5"
+            echo "Device: Xiaomi 11T Pro (vili)"
+            echo "Configuration: vendor/lahaina-perf_defconfig + vendor/xiaomi/vili.config"
+            echo
+            echo "This artifact contains kernel and device-tree build outputs."
+            echo "It is not a flashable boot.img or recovery ZIP."
+            echo
+            echo "SHA256:"
+            cd "$DEST"
+            sha256sum Image Image.gz dtb.img dtbo.img System.map device-tree/lahaina.dtb device-tree/vili-sm8350-overlay.dtbo
+          } | tee "$DEST/BUILD-INFO.txt"
+
+          cp "$GITHUB_WORKSPACE/build-artifacts/kernel-build.log" "$DEST/kernel-build.log"
+
+      - name: Upload Vili kernel build artifacts
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: vili-kernelsu-susfs-5.4.289
+          path: build-artifacts/
+          if-no-files-found: error
+          retention-days: 14
