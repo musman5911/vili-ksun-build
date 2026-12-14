@@ -110,7 +110,7 @@ jobs:
           VILI_FRAGMENT="$KERNEL/arch/arm64/configs/vendor/xiaomi/vili.config"
 
           CLANG_BIN="$(cat "$RUNNER_TEMP/clang-bin-path.txt")"
-          CLANG_VERSION="$(\"$CLANG_BIN/clang\" --version | head -1)"
+          CLANG_VERSION="$("$CLANG_BIN/clang" --version | head -1)"
           export PATH="$CLANG_BIN:$PATH"
           export ARCH=arm64
           export LLVM=1
@@ -192,7 +192,7 @@ jobs:
           if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
 
           echo "Build jobs: $JOBS"
-          CLANG_VERSION="$(\"$CLANG_BIN/clang\" --version | head -1)"
+          CLANG_VERSION="$("$CLANG_BIN/clang" --version | head -1)"
           echo "Compiler: $CLANG_VERSION"
 
           make -j"$JOBS" -C "$KERNEL" O="$OUT" \
@@ -236,6 +236,7 @@ jobs:
           test -s "$OUT/System.map"
           cp "$OUT/System.map" "$DEST/System.map"
           CLANG_BIN="$(cat "$RUNNER_TEMP/clang-bin-path.txt")"
+          CLANG_VERSION="$("$CLANG_BIN/clang" --version | head -1)"
 
           {
             echo "VILI KERNEL BUILD"
