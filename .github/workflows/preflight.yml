@@ -1,0 +1,96 @@
+
+name: Vili Kernel Source Preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Inspect Vili kernel source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout build configuration
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Inspect runner capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== RUNNER INFORMATION ====="
+          uname -a
+          nproc
+          free -h
+
+          echo
+          echo "===== INITIAL DISK SPACE ====="
+          df -h /
+
+      - name: Clone Vili kernel source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone \
+            --depth=1 \
+            --single-branch \
+            --branch 14 \
+            https://github.com/diphons/kernel_xiaomi_sm8350.git \
+            kernel
+
+          echo
+          echo "===== SOURCE REVISION ====="
+          git -C kernel rev-parse HEAD
+          git -C kernel log -1 --oneline
+
+          echo
+          echo "===== SOURCE SIZE ====="
+          du -sh kernel
+
+          echo
+          echo "===== DISK SPACE AFTER CLONE ====="
+          df -h /
+
+      - name: Inspect Vili defconfig
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEFCONFIG="kernel/arch/arm64/configs/vili_defconfig"
+
+          test -f "$DEFCONFIG"
+
+          echo "===== KERNEL VERSION ====="
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile
+
+          echo
+          echo "===== VILI CONFIGURATION ====="
+
+          grep -E '^(CONFIG_(KPROBES|KRETPROBES|HAVE_KPROBES|HAVE_KRETPROBES|HAVE_SYSCALL_TRACEPOINTS|EXT4_FS|MODULES|KALLSYMS|KALLSYMS_ALL)=|# CONFIG_(KPROBES|KRETPROBES|MODULES|KALLSYMS_ALL) is not set)' "$DEFCONFIG" || true
+
+          echo
+          echo "===== KPROBES DEPENDENCIES ====="
+          grep -n -A12 '^config KPROBES' kernel/arch/Kconfig || true
+
+          echo
+          echo "===== KRETPROBES DEFINITIONS ====="
+          grep -R -n --include='Kconfig*' '^config KRETPROBES' kernel/arch kernel/kernel || true
+
+          echo
+          echo "===== VILI DEFCONFIG VERIFIED ====="
+          echo "Source branch: 14"
+          echo "Device defconfig: vili_defconfig"
+
+      - name: Preflight result
+        shell: bash
+        run: |
+          echo "Source inspection completed."
+          echo "No kernel source modifications were made."
+          echo "No kernel image was built."
