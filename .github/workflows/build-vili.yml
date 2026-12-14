@@ -69,7 +69,7 @@ jobs:
 
           TOOLCHAIN_ROOT="$RUNNER_TEMP/clang-r416183b"
           ARCHIVE="$RUNNER_TEMP/clang-r416183b.tar.gz"
-          TOOLCHAIN_REV="bd96dfe349c962681f0e5388af874c771ef96670"
+          TOOLCHAIN_REV="bceb7274dda5bb587a5473058bd9f52e678dde98"
           TOOLCHAIN_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$TOOLCHAIN_REV/clang-r416183b.tar.gz"
 
           mkdir -p "$TOOLCHAIN_ROOT"
@@ -88,8 +88,13 @@ jobs:
           test -x "$CLANG_BIN/ld.lld"
           test -x "$CLANG_BIN/llvm-ar"
           echo "$CLANG_BIN" > "$RUNNER_TEMP/clang-bin-path.txt"
-          "$CLANG_BIN/clang" --version
-          "$CLANG_BIN/ld.lld" --version | head -1
+          CLANG_VERSION="$("$CLANG_BIN/clang" --version | head -1)"
+          echo "$CLANG_VERSION"
+          echo "$CLANG_BIN/ld.lld" --version | head -1
+          grep -q '12.0.5' <<< "$CLANG_VERSION" || {
+            echo "::error::Expected pinned Clang 12.0.5 from r416183b."
+            exit 1
+          }
 
       - name: Generate and verify Vili KernelSU SUSFS configuration
         shell: bash
@@ -210,7 +215,9 @@ jobs:
           cp "$OUT/arch/arm64/boot/dtbo.img" "$DEST/dtbo.img"
           cp "$OUT/arch/arm64/boot/dts/vendor/qcom/lahaina.dtb" "$DEST/device-tree/lahaina.dtb"
           cp "$OUT/arch/arm64/boot/dts/vendor/qcom/vili-sm8350-overlay.dtbo" "$DEST/device-tree/vili-sm8350-overlay.dtbo"
+          test -s "$OUT/System.map"
           cp "$OUT/System.map" "$DEST/System.map"
+          CLANG_BIN="$(cat "$RUNNER_TEMP/clang-bin-path.txt")"
 
           {
             echo "VILI KERNEL BUILD"
@@ -231,8 +238,6 @@ jobs:
             cd "$DEST"
             sha256sum Image Image.gz dtb.img dtbo.img System.map device-tree/lahaina.dtb device-tree/vili-sm8350-overlay.dtbo
           } | tee "$DEST/BUILD-INFO.txt"
-
-          cp "$GITHUB_WORKSPACE/build-artifacts/kernel-build.log" "$DEST/kernel-build.log"
 
       - name: Upload Vili kernel build artifacts
         if: success()
