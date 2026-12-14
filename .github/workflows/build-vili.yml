@@ -90,7 +90,7 @@ jobs:
           echo "$CLANG_BIN" > "$RUNNER_TEMP/clang-bin-path.txt"
           CLANG_VERSION="$("$CLANG_BIN/clang" --version | head -1)"
           echo "$CLANG_VERSION"
-          echo "$CLANG_BIN/ld.lld" --version | head -1
+          "$CLANG_BIN/ld.lld" --version | head -1
           grep -q '12.0.5' <<< "$CLANG_VERSION" || {
             echo "::error::Expected pinned Clang 12.0.5 from r416183b."
             exit 1
@@ -226,7 +226,7 @@ jobs:
             echo "Source repository: diphons/kernel_xiaomi_sm8350"
             echo "Source branch: staging"
             echo "Source commit: $(git -C "$KERNEL" rev-parse HEAD)"
-            echo "Compiler: $("$RUNNER_TEMP/clang-r416183b/bin/clang" --version 2>/dev/null | head -1 || "$("$RUNNER_TEMP/clang-r416183b/bin/clang" --version 2>/dev/null || true)")"
+            echo "Compiler: $("$CLANG_BIN/clang" --version | head -1)
             echo "SUSFS version: v1.5.5"
             echo "Device: Xiaomi 11T Pro (vili)"
             echo "Configuration: vendor/lahaina-perf_defconfig + vendor/xiaomi/vili.config"
