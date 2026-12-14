@@ -1,0 +1,7 @@
+(
+echo *.img
+echo *.xz
+echo *.gz
+echo stock/
+echo out/
+) > .gitignore

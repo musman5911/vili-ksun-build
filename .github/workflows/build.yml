@@ -1,0 +1,100 @@
+name: Build vili KSUN kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Kernel source repo (owner/name)"
+        required: true
+      kernel_branch:
+        description: "Branch"
+        required: true
+      defconfig:
+        description: "Defconfig"
+        default: "vili_defconfig"
+        required: true
+      use_stock_config:
+        description: "Use the phone's stock.config (true/false)"
+        default: "true"
+      fake_sublevel:
+        description: "Force Makefile SUBLEVEL to match stock (blank = off)"
+        default: "289"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      KREPO: ${{ inputs.kernel_repo }}
+      KBRANCH: ${{ inputs.kernel_branch }}
+      DEFCONFIG: ${{ inputs.defconfig }}
+      USE_STOCK: ${{ inputs.use_stock_config }}
+      SUBLEVEL_FORCE: ${{ inputs.fake_sublevel }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio lz4 xz-utils zip python3 device-tree-compiler build-essential file
+
+      - name: Download stock files
+        run: |
+          gh release download stock -R "${{ github.repository }}" -p boot.img.xz -p stock.config
+          xz -dk boot.img.xz
+          ls -la
+
+      - name: Clone kernel source
+        run: git clone --depth=1 -b "$KBRANCH" "https://github.com/$KREPO" kernel
+
+      - name: Clone clang
+        run: git clone --depth=1 https://github.com/kdrag0n/proton-clang clang
+
+      - name: Integrate KernelSU Next
+        working-directory: kernel
+        run: curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy
+
+      - name: Configure and build
+        working-directory: kernel
+        run: |
+          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
+          if [ -n "$SUBLEVEL_FORCE" ]; then sed -i "s/^SUBLEVEL = .*/SUBLEVEL = $SUBLEVEL_FORCE/" Makefile; fi
+          head -5 Makefile
+          MK="make O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j$(nproc)"
+          $MK $DEFCONFIG
+          if [ "$USE_STOCK" = "true" ]; then cp ../stock.config out/.config; fi
+          scripts/config --file out/.config -e KPROBES -e KPROBE_EVENTS -e KSU -e KSU_KPROBE_HOOKS
+          scripts/config --file out/.config --set-str LOCALVERSION "-qgki-g73b3c5bfb605" -d LOCALVERSION_AUTO
+          $MK olddefconfig
+          REL=$($MK -s kernelrelease)
+          echo "KERNEL RELEASE: $REL"
+          [ "$REL" = "5.4.289-qgki-g73b3c5bfb605" ] || echo "::warning::Kernel release is $REL, stock is 5.4.289-qgki-g73b3c5bfb605"
+          $MK 2>&1 | tee ../build.log
+          ls -la out/arch/arm64/boot
+
+      - name: Repack boot.img
+        run: |
+          git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg mkb
+          python3 mkb/unpack_bootimg.py --boot_img boot.img --out unpacked --format=mkbootimg > mkargs.txt
+          cat mkargs.txt
+          file unpacked/kernel
+          IMG=kernel/out/arch/arm64/boot/Image
+          if file unpacked/kernel | grep -qi gzip; then
+            gzip -9 -c $IMG > unpacked/kernel
+          else
+            cp $IMG unpacked/kernel
+          fi
+          eval python3 mkb/mkbootimg.py $(cat mkargs.txt) -o boot-ksun.img
+          ls -la boot-ksun.img
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vili-ksun
+          path: |
+            boot-ksun.img
+            build.log
+            kernel/out/.config
