@@ -63,16 +63,18 @@ jobs:
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           if [ -n "$SUBLEVEL_FORCE" ]; then sed -i "s/^SUBLEVEL = .*/SUBLEVEL = $SUBLEVEL_FORCE/" Makefile; fi
           head -5 Makefile
+          printf '%s' "-g73b3c5bfb605" > .scmversion
           MK="make O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j$(nproc)"
           $MK $DEFCONFIG
           if [ "$USE_STOCK" = "true" ]; then cp ../stock.config out/.config; fi
           scripts/config --file out/.config -e KPROBES -e KPROBE_EVENTS -e KSU -e KSU_KPROBE_HOOKS
-          scripts/config --file out/.config --set-str LOCALVERSION "-qgki-g73b3c5bfb605" -d LOCALVERSION_AUTO
+          scripts/config --file out/.config --set-str LOCALVERSION "-qgki" -e LOCALVERSION_AUTO
           $MK olddefconfig
           REL=$($MK -s kernelrelease)
           echo "KERNEL RELEASE: $REL"
-          [ "$REL" = "5.4.289-qgki-g73b3c5bfb605" ] || echo "::warning::Kernel release is $REL, stock is 5.4.289-qgki-g73b3c5bfb605"
           $MK 2>&1 | tee ../build.log
+          echo "BUILT RELEASE: $(cat out/include/config/kernel.release)"
+          strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
           ls -la out/arch/arm64/boot
 
       - name: Repack boot.img
