@@ -152,7 +152,7 @@ jobs:
 
           echo
           echo "===== EFFECTIVE REQUIRED CONFIGURATION ====="
-          grep -E '^(CONFIG_(MACH_XIAOMI_VILI|BUILD_ARM64_KERNEL_COMPRESSION_GZIP|BUILD_ARM64_DT_OVERLAY|OVERLAY_FS|KPROBES|KPROBE_EVENTS|KSU|KSU_SUSFS|KSU_SUSFS_SUS_PATH|KSU_SUSFS_SUS_MOUNT|KSU_SUSFS_SUS_KSTAT|KSU_SUSFS_TRY_UMOUNT|KSU_SUSFS_SUS_SU)=|# CONFIG_(KSU|KSU_SUSFS|KPROBES|KPROBE_EVENTS) is not set)' "$OUT/.config" || true
+          grep -E '^(CONFIG_(MACH_XIAOMI_VILI|BUILD_ARM64_KERNEL_COMPRESSION_GZIP|BUILD_ARM64_DT_OVERLAY|OVERLAY_FS|MODULES|KPROBES|KPROBE_EVENTS|KSU|KSU_SUSFS|KSU_SUSFS_SUS_PATH|KSU_SUSFS_SUS_MOUNT|KSU_SUSFS_SUS_KSTAT|KSU_SUSFS_TRY_UMOUNT|KSU_SUSFS_SUS_SU)=|# CONFIG_(MODULES|KPROBES|KPROBE_EVENTS|KSU|KSU_SUSFS) is not set)' "$OUT/.config" || true
 
           required=(
             "CONFIG_MACH_XIAOMI=y"
@@ -162,15 +162,12 @@ jobs:
             "CONFIG_BUILD_ARM64_KERNEL_COMPRESSION_GZIP=y"
             "CONFIG_BUILD_ARM64_DT_OVERLAY=y"
             "CONFIG_OVERLAY_FS=y"
-            "CONFIG_KPROBES=y"
-            "CONFIG_KPROBE_EVENTS=y"
             "CONFIG_KSU=y"
             "CONFIG_KSU_SUSFS=y"
             "CONFIG_KSU_SUSFS_SUS_PATH=y"
             "CONFIG_KSU_SUSFS_SUS_MOUNT=y"
             "CONFIG_KSU_SUSFS_SUS_KSTAT=y"
             "CONFIG_KSU_SUSFS_TRY_UMOUNT=y"
-            "CONFIG_KSU_SUSFS_SUS_SU=y"
           )
 
           for setting in "${required[@]}"; do
@@ -184,7 +181,13 @@ jobs:
           test -s "$KERNEL/arch/arm64/boot/dts/vendor/qcom/lahaina.dts"
           test -s "$KERNEL/arch/arm64/boot/dts/vendor/qcom/vili-sm8350-overlay.dts"
           grep -Fq 'vili-sm8350-overlay.dtbo-base := lahaina.dtb' "$KERNEL/arch/arm64/boot/dts/vendor/qcom/Makefile"
-          echo "All required Vili, KernelSU, SUSFS, KProbes and SUS-SU settings are enabled."
+          echo "Required Vili, KernelSU and SUSFS 1.5.5 settings are enabled."
+          if grep -qx 'CONFIG_KSU_SUSFS_SUS_SU=y' "$OUT/.config"; then
+            echo "Optional SUS-SU runtime toggle: enabled."
+          else
+            echo "Optional SUS-SU runtime toggle: not enabled by this stock-derived configuration."
+            echo "Reason: Kprobes requires CONFIG_MODULES=y, while the base Lahaina defconfig disables loadable modules."
+          fi
 
           mkdir -p "$GITHUB_WORKSPACE/build-artifacts"
           cp "$OUT/.config" "$GITHUB_WORKSPACE/build-artifacts/kernel.config"
@@ -264,6 +267,11 @@ jobs:
             echo "Source commit: $(git -C "$KERNEL" rev-parse HEAD)"
             echo "Compiler: $CLANG_VERSION"
             echo "SUSFS version: v1.5.5"
+            if grep -qx 'CONFIG_KSU_SUSFS_SUS_SU=y' "$OUT/.config"; then
+              echo "SUS-SU: enabled"
+            else
+              echo "SUS-SU: not enabled (base configuration leaves CONFIG_MODULES disabled)"
+            fi
             echo "Device: Xiaomi 11T Pro (vili)"
             echo "Configuration: vendor/lahaina-perf_defconfig + vendor/xiaomi/vili.config"
             echo
@@ -274,6 +282,15 @@ jobs:
             cd "$DEST"
             sha256sum Image Image.gz dtb.img dtbo.img System.map device-tree/lahaina.dtb device-tree/vili-sm8350-overlay.dtbo
           } | tee "$DEST/BUILD-INFO.txt"
+
+      - name: Upload diagnostics if configuration or compilation fails
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: vili-kernel-failure-diagnostics-${{ github.run_number }}
+          path: build-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Vili kernel build artifacts
         if: success()
