@@ -76,6 +76,10 @@ jobs:
           curl --fail --location --retry 3 --retry-delay 5 \
             "$TOOLCHAIN_URL" --output "$ARCHIVE"
           tar -xzf "$ARCHIVE" -C "$TOOLCHAIN_ROOT"
+          rm -f "$ARCHIVE"
+          if [ -d "$TOOLCHAIN_ROOT/lib64" ]; then
+            echo "LD_LIBRARY_PATH=$TOOLCHAIN_ROOT/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          fi
 
           CLANG_PATH="$(find "$TOOLCHAIN_ROOT" -path '*/bin/clang' -print -quit)"
           if [ -z "$CLANG_PATH" ]; then
@@ -106,6 +110,7 @@ jobs:
           VILI_FRAGMENT="$KERNEL/arch/arm64/configs/vendor/xiaomi/vili.config"
 
           CLANG_BIN="$(cat "$RUNNER_TEMP/clang-bin-path.txt")"
+          CLANG_VERSION="$(\"$CLANG_BIN/clang\" --version | head -1)"
           export PATH="$CLANG_BIN:$PATH"
           export ARCH=arm64
           export LLVM=1
@@ -133,7 +138,10 @@ jobs:
           grep -E '^(CONFIG_(MACH_XIAOMI_VILI|BUILD_ARM64_KERNEL_COMPRESSION_GZIP|BUILD_ARM64_DT_OVERLAY|OVERLAY_FS|KPROBES|KPROBE_EVENTS|KSU|KSU_SUSFS|KSU_SUSFS_SUS_PATH|KSU_SUSFS_SUS_MOUNT|KSU_SUSFS_SUS_KSTAT|KSU_SUSFS_TRY_UMOUNT|KSU_SUSFS_SUS_SU)=|# CONFIG_(KSU|KSU_SUSFS|KPROBES|KPROBE_EVENTS) is not set)' "$OUT/.config" || true
 
           required=(
+            "CONFIG_MACH_XIAOMI=y"
+            "CONFIG_MACH_XIAOMI_SM8350=y"
             "CONFIG_MACH_XIAOMI_VILI=y"
+            "CONFIG_ARCH_LAHAINA=y"
             "CONFIG_BUILD_ARM64_KERNEL_COMPRESSION_GZIP=y"
             "CONFIG_BUILD_ARM64_DT_OVERLAY=y"
             "CONFIG_OVERLAY_FS=y"
@@ -156,6 +164,9 @@ jobs:
           done
 
           grep -Fqx '#define SUSFS_VERSION "v1.5.5"' "$KERNEL/include/linux/susfs.h"
+          test -s "$KERNEL/arch/arm64/boot/dts/vendor/qcom/lahaina.dts"
+          test -s "$KERNEL/arch/arm64/boot/dts/vendor/qcom/vili-sm8350-overlay.dts"
+          grep -Fq 'vili-sm8350-overlay.dtbo-base := lahaina.dtb' "$KERNEL/arch/arm64/boot/dts/vendor/qcom/Makefile"
           echo "All required Vili, KernelSU, SUSFS, KProbes and SUS-SU settings are enabled."
 
           mkdir -p "$GITHUB_WORKSPACE/build-artifacts"
@@ -181,11 +192,18 @@ jobs:
           if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
 
           echo "Build jobs: $JOBS"
-          echo "Compiler: $("$CLANG_BIN/clang" --version | head -1)"
+          CLANG_VERSION="$(\"$CLANG_BIN/clang\" --version | head -1)"
+          echo "Compiler: $CLANG_VERSION"
 
           make -j"$JOBS" -C "$KERNEL" O="$OUT" \
-            Image.gz dtb.img dtbo.img \
+            Image.gz dtbs \
             2>&1 | tee "$GITHUB_WORKSPACE/build-artifacts/kernel-build.log"
+
+          echo
+          echo "===== ASSEMBLE DTB AND DTBO IMAGES AFTER DTBS EXIST ====="
+          make -j"$JOBS" -C "$KERNEL" O="$OUT" \
+            dtb.img dtbo.img \
+            2>&1 | tee -a "$GITHUB_WORKSPACE/build-artifacts/kernel-build.log"
 
           echo
           echo "===== VERIFY VILI BUILD OUTPUTS ====="
@@ -226,7 +244,7 @@ jobs:
             echo "Source repository: diphons/kernel_xiaomi_sm8350"
             echo "Source branch: staging"
             echo "Source commit: $(git -C "$KERNEL" rev-parse HEAD)"
-            echo "Compiler: $("$CLANG_BIN/clang" --version | head -1)
+            echo "Compiler: $CLANG_VERSION"
             echo "SUSFS version: v1.5.5"
             echo "Device: Xiaomi 11T Pro (vili)"
             echo "Configuration: vendor/lahaina-perf_defconfig + vendor/xiaomi/vili.config"
